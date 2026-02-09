@@ -1,0 +1,279 @@
+name: 🤖 OpenClaw Cloud Agent
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    types: [opened, synchronize]
+  workflow_dispatch:
+    inputs:
+      prompt:
+        description: 'Prompt para o agente'
+        required: true
+        default: 'Analise o repositorio atual e gere um relatorio de status'
+      model:
+        description: 'Modelo LLM'
+        required: true
+        default: 'openai/gpt-4o'
+        type: choice
+        options:
+          - openai/gpt-4o
+          - openai/gpt-4o-mini
+          - meta/llama-3.3-70b-instruct
+          - deepseek/deepseek-r1
+
+permissions:
+  contents: read
+  models: read
+  issues: write
+  pull-requests: write
+  actions: read
+
+env:
+  NODE_VERSION: '22'
+  MODEL_ENDPOINT: 'https://models.github.ai/inference'
+
+jobs:
+  openclaw-orchestrator:
+    runs-on: ubuntu-latest
+    environment: openclaw-production
+    
+    steps:
+      # ==========================================
+      # 1. CHECKOUT DO CODIGO
+      # ==========================================
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # ==========================================
+      # 2. SETUP NODE.JS
+      # ==========================================
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      # ==========================================
+      # 3. INSTALAR OPENCLAW
+      # ==========================================
+      - name: Install OpenClaw
+        run: |
+          npm install -g openclaw@latest
+          echo "OpenClaw version:"
+          openclaw --version || echo "OpenClaw installed successfully"
+
+      # ==========================================
+      # 4. CONFIGURAR OPENCLAW
+      # ==========================================
+      - name: Configure OpenClaw
+        run: |
+          mkdir -p ~/.openclaw
+          
+          # Criar arquivo de configuração JSON
+          cat > ~/.openclaw/openclaw.json << CONFIGEOF
+          {
+            "agent": {
+              "model": "${{ github.event.inputs.model || 'openai/gpt-4o' }}",
+              "endpoint": "${{ env.MODEL_ENDPOINT }}",
+              "apiKey": "${{ secrets.GITHUB_TOKEN }}",
+              "maxTokens": 4096,
+              "temperature": 0.7
+            },
+            "gateway": {
+              "port": 18789,
+              "verbose": true
+            },
+            "channels": {
+              "telegram": {
+                "enabled": false
+              },
+              "discord": {
+                "enabled": false
+              }
+            },
+            "skills": {
+              "autoInstall": true,
+              "registry": "https://clawhub.openclaw.ai"
+            }
+          }
+          CONFIGEOF
+          
+          echo "Configuracao criada em ~/.openclaw/openclaw.json"
+
+      # ==========================================
+      # 5. EXECUTAR INFERENCIA (GitHub Models API)
+      # ==========================================
+      - name: Execute AI Inference
+        id: ai_inference
+        uses: actions/ai-inference@v2
+        with:
+          prompt: ${{ github.event.inputs.prompt || 'Analise o repositorio atual e gere um relatorio de status tecnico' }}
+          model: ${{ github.event.inputs.model || 'openai/gpt-4o' }}
+          endpoint: ${{ env.MODEL_ENDPOINT }}
+          max-tokens: '4096'
+          system-prompt: 'Voce e o OpenClaw Agent, um assistente tecnico executando no GitHub Actions. Analise codigos, forneca insights acionaveis e seja conciso mas completo.'
+          enable-github-mcp: 'true'
+          github-mcp-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # ==========================================
+      # 6. PROCESSAR RESULTADO
+      # ==========================================
+      - name: Process AI Response
+        id: process_response
+        run: |
+          # Salvar resposta em arquivo
+          echo "${{ steps.ai_inference.outputs.response }}" > ai_report.txt
+          
+          # Criar resumo truncado para notificacoes (max 4000 chars)
+          RESPONSE="${{ steps.ai_inference.outputs.response }}"
+          if [ ${#RESPONSE} -gt 4000 ]; then
+            SUMMARY="${RESPONSE:0:4000}... [truncado]"
+          else
+            SUMMARY="$RESPONSE"
+          fi
+          
+          # Escape para GitHub Actions output
+          SUMMARY="${SUMMARY//'%'/'%25'}"
+          SUMMARY="${SUMMARY//$'\n'/'%0A'}"
+          SUMMARY="${SUMMARY//$'\r'/'%0D'}"
+          
+          echo "summary=$SUMMARY" >> $GITHUB_OUTPUT
+          echo "Relatorio processado com sucesso"
+
+      # ==========================================
+      # 7. NOTIFICACAO TELEGRAM (Condicional)
+      # ==========================================
+      - name: Send Telegram Notification
+        if: ${{ env.TELEGRAM_ENABLED == 'true' }}
+        uses: appleboy/telegram-action@master
+        with:
+          to: ${{ secrets.TELEGRAM_CHAT_ID }}
+          token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          format: markdown
+          message: |
+            *OpenClaw Cloud Agent - Relatorio*
+            
+            Repositorio: `${{ github.repository }}`
+            Branch: `${{ github.ref_name }}`
+            Autor: ${{ github.actor }}
+            Modelo: ${{ github.event.inputs.model || 'openai/gpt-4o' }}
+            
+            Resumo:
+            ${{ steps.process_response.outputs.summary }}
+            
+            [Ver detalhes](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+        env:
+          TELEGRAM_ENABLED: ${{ secrets.TELEGRAM_BOT_TOKEN != '' && secrets.TELEGRAM_CHAT_ID != '' }}
+
+      # ==========================================
+      # 8. NOTIFICACAO DISCORD (Condicional)
+      # ==========================================
+      - name: Send Discord Notification
+        if: ${{ env.DISCORD_ENABLED == 'true' }}
+        uses: sarisia/actions-status-discord@v1
+        with:
+          webhook: ${{ secrets.DISCORD_WEBHOOK }}
+          title: "OpenClaw Cloud Agent - Analise Completa"
+          description: |
+            **Repositorio:** ${{ github.repository }}
+            **Branch:** ${{ github.ref_name }}
+            **Autor:** ${{ github.actor }}
+            **Modelo:** ${{ github.event.inputs.model || 'openai/gpt-4o' }}
+            
+            **Resumo da Analise:**
+            ${{ steps.process_response.outputs.summary }}
+          color: 0x00ff00
+          username: OpenClaw Agent
+        env:
+          DISCORD_ENABLED: ${{ secrets.DISCORD_WEBHOOK != '' }}
+
+      # ==========================================
+      # 9. COMENTAR NO PR (Se for PR)
+      # ==========================================
+      - name: Comment on Pull Request
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const report = `## 🤖 OpenClaw Cloud Agent Analysis
+            
+            **Modelo:** \`${{ github.event.inputs.model || 'openai/gpt-4o' }}\`
+            **Trigger:** \`${{ github.event_name }}\` em \`${{ github.ref_name }}\`
+            **Commit:** [\`${{ github.sha.substring(0, 7) }}\`](${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }})
+            
+            ### 📊 Analise da IA:
+            
+            ${{ steps.ai_inference.outputs.response }}
+            
+            ---
+            *Executado via [GitHub Actions](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) + GitHub Models API*`;
+            
+            await github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: report
+            });
+
+      # ==========================================
+      # 10. CRIAR ISSUE COM RELATORIO (Opcional)
+      # ==========================================
+      - name: Create Issue with Report
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const title = `🤖 Relatorio OpenClaw - ${new Date().toISOString().split('T')[0]}`;
+            const body = `## Analise Automatica do Repositorio
+            
+            **Data:** ${new Date().toISOString()}
+            **Commit:** ${context.sha.substring(0, 7)}
+            **Autor:** ${context.actor}
+            
+            ### Resultado da Analise:
+            
+            ${{ steps.ai_inference.outputs.response }}
+            
+            ---
+            [Ver execucao completa](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})`;
+            
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: title,
+              body: body,
+              labels: ['automated', 'ai-report', 'openclaw']
+            });
+
+      # ==========================================
+      # 11. UPLOAD ARTEFATO
+      # ==========================================
+      - name: Upload Report Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: openclaw-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ai_report.txt
+          retention-days: 30
+          if-no-files-found: warn
+
+      # ==========================================
+      # 12. STATUS FINAL
+      # ==========================================
+      - name: Workflow Status
+        if: always()
+        run: |
+          echo "=========================================="
+          echo "WORKFLOW CONCLUIDO"
+          echo "=========================================="
+          echo "Repositorio: ${{ github.repository }}"
+          echo "Branch: ${{ github.ref_name }}"
+          echo "Trigger: ${{ github.event_name }}"
+          echo "Status: ${{ job.status }}"
+          echo "Modelo: ${{ github.event.inputs.model || 'openai/gpt-4o' }}"
+          echo "Relatorio: ai_report.txt"
+          echo "=========================================="

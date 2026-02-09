@@ -1,0 +1,25 @@
+{
+  "agent": {
+    "model": "openai/gpt-4o",
+    "endpoint": "https://models.github.ai/inference",
+    "apiKey": "${{ secrets.GITHUB_TOKEN }}",
+    "maxTokens": 4096,
+    "temperature": 0.7
+  },
+  "gateway": {
+    "port": 18789,
+    "verbose": true
+  },
+  "channels": {
+    "telegram": {
+      "enabled": false
+    },
+    "discord": {
+      "enabled": false
+    }
+  },
+  "skills": {
+    "autoInstall": true,
+    "registry": "https://clawhub.openclaw.ai"
+  }
+}
