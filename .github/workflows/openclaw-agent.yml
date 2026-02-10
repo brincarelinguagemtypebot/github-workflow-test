@@ -200,18 +200,18 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
             const report = `## 🤖 OpenClaw Cloud Agent Analysis
-            
+
             **Modelo:** \`${{ github.event.inputs.model || 'openai/gpt-4o' }}\`
             **Trigger:** \`${{ github.event_name }}\` em \`${{ github.ref_name }}\`
-            **Commit:** [\`${{ github.sha.substring(0, 7) }}\`](${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }})
-            
+            **Commit:** [\`${{ github.sha }}\`](${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }})
+
             ### 📊 Analise da IA:
-            
+
             ${{ steps.ai_inference.outputs.response }}
-            
+
             ---
             *Executado via [GitHub Actions](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) + GitHub Models API*`;
-            
+
             await github.rest.issues.createComment({
               issue_number: context.issue.number,
               owner: context.repo.owner,
@@ -230,18 +230,18 @@ jobs:
           script: |
             const title = `🤖 Relatorio OpenClaw - ${new Date().toISOString().split('T')[0]}`;
             const body = `## Analise Automatica do Repositorio
-            
+
             **Data:** ${new Date().toISOString()}
-            **Commit:** ${context.sha.substring(0, 7)}
+            **Commit:** ${context.sha}
             **Autor:** ${context.actor}
-            
+
             ### Resultado da Analise:
-            
+
             ${{ steps.ai_inference.outputs.response }}
-            
+
             ---
             [Ver execucao completa](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})`;
-            
+
             await github.rest.issues.create({
               owner: context.repo.owner,
               repo: context.repo.repo,
